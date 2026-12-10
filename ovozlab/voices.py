@@ -36,7 +36,13 @@ def new_id(name: str) -> str:
 
 # Kayfiyat nomlari: ovoz nomidagi qo'shimcha ("Ali — quvnoq") yoki meta.json dagi "mood" maydoni.
 MOOD_SUFFIX = {"quvnoq": "happy", "g'amgin": "sad", "gamgin": "sad", "jiddiy": "serious",
-               "hikoya": "story", "hikoyachi": "story", "oddiy": "neutral"}
+               "hikoya": "story", "hikoyachi": "story", "oddiy": "neutral", "hayajonli": "excited",
+               "jahldor": "angry", "xotirjam": "calm", "charchagan": "tired", "shivir": "whisper",
+               "shivirlab": "whisper", "o'ynoqi": "playful", "oynoqi": "playful", "holsiz": "weak"}
+
+
+def _suffix(word: str) -> str:
+    return word.strip().lower().replace("ʻ", "'").replace("ʼ", "'").replace("’", "'").replace("`", "'")
 _SUFFIX_RE = re.compile(r"\s+[—–-]\s+([^—–-]+)$")
 
 
@@ -44,7 +50,7 @@ def group_of(meta: dict) -> str:
     """Bir odamning turli kayfiyatdagi profillarini birlashtiruvchi kalit: "Ali — quvnoq" -> "ali"."""
     name = meta.get("name", "")
     m = _SUFFIX_RE.search(name)
-    if m and m.group(1).strip().lower() in MOOD_SUFFIX:
+    if m and _suffix(m.group(1)) in MOOD_SUFFIX:
         name = name[:m.start()]
     return name.strip().lower()
 
@@ -53,20 +59,31 @@ def mood_of(meta: dict) -> str:
     if meta.get("mood"):
         return meta["mood"]
     m = _SUFFIX_RE.search(meta.get("name", ""))
-    return MOOD_SUFFIX.get(m.group(1).strip().lower(), "neutral") if m else "neutral"
+    return MOOD_SUFFIX.get(_suffix(m.group(1)), "neutral") if m else "neutral"
 
 
-def find_mood_sibling(voice_id: str, mood: str):
-    """Shu odamning so'ralgan kayfiyatdagi profili (bo'lsa) — haqiqiy kayfiyat shundan olinadi."""
+def siblings(voice_id: str) -> list[dict]:
+    """Shu odamning (bir egadagi, bir nomdagi) barcha kayfiyat profillari, o'zi ham."""
+    meta = get_meta(voice_id)
+    g = group_of(meta)
+    return [o for o in list_all() if o.get("owner") == meta.get("owner") and group_of(o) == g]
+
+
+def find_mood_sibling(voice_id: str, mood: str, public_only: bool = False):
+    """Shu odamning so'ralgan kayfiyatdagi profili (bo'lsa) — haqiqiy kayfiyat shundan olinadi.
+    ``public_only`` — boshqa foydalanuvchi studiya ovozini ishlatganda faqat ochiq profillar."""
     meta = get_meta(voice_id)
     if mood_of(meta) == mood:
         return meta
-    g = group_of(meta)
-    for other in list_all():
-        if (other["id"] != voice_id and other.get("owner") == meta.get("owner") and group_of(other) == g
-                and mood_of(other) == mood):
+    for other in siblings(voice_id):
+        if other["id"] != voice_id and mood_of(other) == mood and (not public_only or other.get("public")):
             return other
     return None
+
+
+def set_public(voice_id: str, public: bool) -> list[dict]:
+    """Studiya ovozi: butun guruh (barcha kayfiyatlari) birga ochiladi yoki yopiladi."""
+    return [update_meta(o["id"], public=bool(public)) for o in siblings(voice_id)]
 
 
 def save(voice_id: str, name: str, ref_text: str, language: str, prompt, ref_wav: Path, duration_s: float,
@@ -88,6 +105,10 @@ def save(voice_id: str, name: str, ref_text: str, language: str, prompt, ref_wav
         meta["mood"] = mood
     if owner is not None:
         meta["owner"] = owner  # Telegram ID — sayt va botda bitta hisob
+    # Guruh studiya ovozi bo'lsa, unga qo'shilgan yangi kayfiyat ham ochiq bo'ladi
+    g = group_of(meta)
+    if any(o.get("public") and o.get("owner") == owner and group_of(o) == g for o in list_all()):
+        meta["public"] = True
     (d / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
     with _cache_lock:
         _cache[voice_id] = prompt

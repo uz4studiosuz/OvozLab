@@ -286,6 +286,23 @@ async function loadVoices() {
   if ($('.view.active')?.dataset.view === 'voices') renderVoiceGrid();
 }
 function voiceById(id) { return state.voices.find(v => v.id === id); }
+// Emotsiya to'plami tartibi (ovozlar sahifasidagi chiplar)
+const EMO_ORDER = ['neutral', 'happy', 'excited', 'sad', 'angry', 'calm', 'whisper', 'tired', 'serious', 'story'];
+/** Bir odamning kayfiyat profillari bitta guruh: {key, name, base, items, mine, public} */
+function voiceGroups() {
+  const map = new Map();
+  for (const v of state.voices) {
+    const key = `${v.owner ?? ''}|${v.group || v.id}`;
+    if (!map.has(key)) map.set(key, { key, name: voiceBase(v.name), items: [], mine: v.mine !== false, public: !!v.public });
+    const g = map.get(key); g.items.push(v); g.public = g.public || !!v.public;
+  }
+  for (const g of map.values()) {
+    g.base = g.items.find(v => (v.mood || 'neutral') === 'neutral') || g.items[0];
+    g.moods = new Set(g.items.map(v => v.mood || 'neutral'));
+  }
+  return [...map.values()].sort((a, b) => (b.public && !b.mine) - (a.public && !a.mine) || a.name.localeCompare(b.name));
+}
+const groupOf = (id) => voiceGroups().find(g => g.items.some(v => v.id === id));
 function voiceBase(name) { return String(name || '').replace(/\s+[—–-]\s+[^—–-]+$/, ''); }
 function moodSibling(voiceId, mood) {
   const v = voiceById(voiceId); if (!v) return null;
@@ -322,12 +339,15 @@ function renderVoicePick() {
   $('#styleBadge').className = 'badge' + (auto ? ' accent' : '');
 }
 function renderVoiceMenu() {
-  const item = (id, name, sub) => `<button class="menu-item ${state.voiceId === id ? 'on' : ''}" data-voice="${esc(id)}">
+  const cur = groupOf(state.voiceId);
+  const item = (id, name, sub, on) => `<button class="menu-item ${on ? 'on' : ''}" data-voice="${esc(id)}">
     <span class="avatar" style="${avatarStyle(id ? name : '')}">${id ? '' : icon('i-sparkle', 'icon xs')}</span>
     <span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(name)}</span><span class="sub">${esc(sub)}</span></button>`;
-  $('#voiceMenu').innerHTML = item('', 'Avtomatik ovoz', 'model tanlaydi') +
-    (state.voices.length ? '<div class="menu-sep"></div><div class="menu-title">Mening ovozlarim</div>' : '') +
-    state.voices.map(v => item(v.id, v.name, `${v.duration_s}s`)).join('') +
+  const gItem = (g) => item(g.base.id, g.name, g.moods.size > 1 ? `${g.moods.size} emotsiya` : `${g.base.duration_s}s`, cur && cur.key === g.key);
+  const groups = voiceGroups(), studio = groups.filter(g => g.public && !g.mine), mine = groups.filter(g => g.mine);
+  $('#voiceMenu').innerHTML = item('', 'Avtomatik ovoz', 'model tanlaydi', !state.voiceId) +
+    (studio.length ? '<div class="menu-sep"></div><div class="menu-title">Studiya ovozlari</div>' + studio.map(gItem).join('') : '') +
+    (mine.length ? '<div class="menu-sep"></div><div class="menu-title">Mening ovozlarim</div>' + mine.map(gItem).join('') : '') +
     `<div class="menu-sep"></div><button class="menu-item" data-action="clone">${icon('i-plus')}Yangi ovoz klonlash</button>`;
 }
 function toggleVoiceMenu(e) { e.stopPropagation(); const m = $('#voiceMenu'); closeMenus(m); m.hidden = !m.hidden; }
@@ -340,8 +360,8 @@ $('#voiceMenu').onclick = (e) => {
 function useVoice(id) { state.voiceId = id; renderVoicePick(); renderVoiceMenu(); go('tts'); }
 
 function renderVoiceGrid() {
-  const g = $('#voiceGrid');
-  if (!state.voices.length) {
+  const g = $('#voiceGrid'), groups = voiceGroups();
+  if (!groups.length) {
     g.style.display = 'block';
     g.innerHTML = `<div class="card"><div class="empty"><div class="art">${icon('i-mic', 'icon')}</div><h3>Hali ovoz yo'q</h3>
       <p style="margin:0 0 16px">3–10 soniyalik yozuvdan istalgan ovozni klonlang.</p>
@@ -349,27 +369,68 @@ function renderVoiceGrid() {
     return;
   }
   g.style.display = '';
-  g.innerHTML = state.voices.map(v => `<div class="voice-card">
-    <div class="head"><span class="avatar lg" style="${avatarStyle(v.name)}"></span>
-      <div style="min-width:0"><div class="name" data-rename="${esc(v.id)}" title="Nomini o'zgartirish" style="cursor:text">${esc(v.name)}</div><div class="sub">${v.duration_s}s namuna · ${ago(v.created_at)}</div></div>${v.mood && v.mood !== 'neutral' ? `<span class="badge mood" style="margin-left:auto">${esc(MOOD_LABEL[v.mood] || v.mood)}</span>` : ''}</div>
-    <div class="ref">${esc(v.ref_text)}</div>
-    <div class="foot">
-      <button class="btn sm" data-use="${esc(v.id)}">Ishlatish</button>
-      <button class="icon-btn" data-preview="${esc(v.id)}" title="Namunani tinglash">${icon('i-play')}</button>
-      <button class="icon-btn" data-rename="${esc(v.id)}" title="Nomini o'zgartirish">${icon('i-pencil')}</button>
-      <button class="icon-btn danger" data-del="${esc(v.id)}" title="O'chirish">${icon('i-trash')}</button>
-    </div></div>`).join('');
+  const admin = !SRV.on || SRV.me?.role === 'admin';
+  const card = (gr) => {
+    const chips = EMO_ORDER.filter(m => gr.mine || gr.moods.has(m)).map(m => {
+      const v = gr.items.find(x => (x.mood || 'neutral') === m);
+      return v
+        ? `<span class="emo on" data-play="${esc(v.id)}" title="Tinglash">${icon('i-play', 'icon xs')}${esc(MOOD_LABEL[m])}${gr.mine && gr.items.length > 1 ? `<button class="x" data-del-one="${esc(v.id)}" title="Bu emotsiyani o'chirish">${icon('i-x', 'icon xs')}</button>` : ''}</span>`
+        : `<button class="emo add" data-rec="${esc(m)}" data-name="${esc(gr.name)}" title="Shu kayfiyatda yozib olish">${icon('i-plus', 'icon xs')}${esc(MOOD_LABEL[m])}</button>`;
+    }).join('');
+    const n = gr.moods.size;
+    return `<div class="voice-card${gr.public ? ' studio' : ''}" data-gkey="${esc(gr.key)}">
+      <div class="head"><span class="avatar lg" style="${avatarStyle(gr.name)}"></span>
+        <div style="min-width:0"><div class="name">${esc(gr.name)}</div>
+        <div class="sub">${n} ta emotsiya${gr.mine ? ` · ${ago(Math.max(...gr.items.map(v => v.created_at)))}` : ''}</div></div>
+        ${gr.public ? `<span class="badge studio-b" style="margin-left:auto">${icon('i-sparkle', 'icon xs')}Studiya</span>` : ''}</div>
+      <div class="emos">${chips}</div>
+      ${gr.mine && n < 4 ? `<div class="hint" style="margin-top:-4px">Har emotsiyani 10–15 soniya yozing — teglar (<b>[jahldor]</b>, <b>[quvnoq]</b>…) shu yozuvdan haqiqiy chiqadi.</div>` : ''}
+      <div class="foot">
+        <button class="btn sm" data-use="${esc(gr.base.id)}">Ishlatish</button>
+        ${gr.mine ? `<button class="icon-btn" data-rename-g="${esc(gr.key)}" title="Nomini o'zgartirish">${icon('i-pencil')}</button>
+        ${admin && SRV.on ? `<label class="pub" title="Barcha foydalanuvchilarga studiya ovozi sifatida ko'rinadi"><span class="switch"><input type="checkbox" data-pub="${esc(gr.base.id)}" ${gr.public ? 'checked' : ''}><span></span></span>Hammaga ochiq</label>` : ''}
+        <button class="icon-btn danger" data-del-g="${esc(gr.key)}" title="Butun ovozni o'chirish" style="margin-left:auto">${icon('i-trash')}</button>` : ''}
+      </div></div>`;
+  };
+  const studio = groups.filter(x => x.public && !x.mine), mine = groups.filter(x => x.mine);
+  g.innerHTML = (studio.length ? `<div class="grid-title">Studiya ovozlari<span>barcha emotsiyalari tayyor — teg bilan ishlating</span></div>` + studio.map(card).join('') : '')
+    + (mine.length ? `<div class="grid-title">Mening ovozlarim</div>` + mine.map(card).join('') : '');
 }
 $('#voiceGrid').onclick = async (e) => {
-  const u = e.target.closest('[data-use]'), p = e.target.closest('[data-preview]'), d = e.target.closest('[data-del]'), rn = e.target.closest('[data-rename]');
-  if (u) useVoice(u.dataset.use);
-  if (rn) renameVoice(rn.dataset.rename);
-  if (p) playUrl(`/voices/${p.dataset.preview}/reference`, voiceById(p.dataset.preview)?.name, 'Namuna', null, voiceById(p.dataset.preview)?.ref_text);
-  if (d) {
-    const v = voiceById(d.dataset.del);
-    if (!confirm(`"${v?.name}" ovozini o'chirasizmi? Buni qaytarib bo'lmaydi.`)) return;
-    await api(`/voices/${d.dataset.del}`, { method: 'DELETE' }); toast('Ovoz o\'chirildi'); loadVoices();
+  const t = (sel) => e.target.closest(sel);
+  const gByKey = (k) => voiceGroups().find(x => x.key === k);
+  if (t('[data-del-one]')) {
+    e.stopPropagation();
+    const v = voiceById(t('[data-del-one]').dataset.delOne);
+    if (!confirm(`"${v?.name}" yozuvini o'chirasizmi?`)) return;
+    await api(`/voices/${v.id}`, { method: 'DELETE' }); toast('O\'chirildi'); return loadVoices();
   }
+  if (t('[data-use]')) return useVoice(t('[data-use]').dataset.use);
+  if (t('[data-play]')) { const v = voiceById(t('[data-play]').dataset.play); return playUrl(`/voices/${v.id}/reference`, v.name, 'Namuna', null, v.ref_text); }
+  if (t('[data-rec]')) { const b = t('[data-rec]'); return openClone({ mode: 'record', mood: b.dataset.rec, name: b.dataset.name }); }
+  if (t('[data-rename-g]')) {
+    const gr = gByKey(t('[data-rename-g]').dataset.renameG);
+    const nn = prompt('Yangi nom:', gr.name); if (!nn || !nn.trim() || nn.trim() === gr.name) return;
+    for (const v of gr.items) {
+      const m = v.mood || 'neutral';
+      await api(`/voices/${v.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: nn.trim() + (m !== 'neutral' && MOOD_SUFFIX[m] ? ` — ${MOOD_SUFFIX[m]}` : '') }) });
+    }
+    toast('Nom o\'zgartirildi'); return loadVoices();
+  }
+  if (t('[data-del-g]')) {
+    const gr = gByKey(t('[data-del-g]').dataset.delG);
+    if (!confirm(`"${gr.name}" ovozini barcha ${gr.items.length} ta yozuvi bilan o'chirasizmi? Buni qaytarib bo'lmaydi.`)) return;
+    for (const v of gr.items) await api(`/voices/${v.id}`, { method: 'DELETE' });
+    toast('Ovoz o\'chirildi'); return loadVoices();
+  }
+};
+$('#voiceGrid').onchange = async (e) => {
+  const cb = e.target.closest('[data-pub]'); if (!cb) return;
+  try {
+    await api(`/voices/${cb.dataset.pub}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ public: cb.checked }) });
+    toast(cb.checked ? 'Endi barcha foydalanuvchilar bu ovozni ishlata oladi' : 'Ovoz faqat sizga ko\'rinadi');
+  } catch (err) { cb.checked = !cb.checked; toast(err.message, true); }
+  loadVoices();
 };
 
 /* ---------------- player ---------------- */

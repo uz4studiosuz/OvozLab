@@ -239,19 +239,38 @@ def rate_ok(u: dict) -> bool:
     return True
 
 
-def my_voices(who: dict) -> list[dict]:
-    """Foydalanuvchining klon ovozlari — saytda yaratilganlari ham shu yerda."""
+def all_voices(who: dict) -> list[dict]:
     try:
-        return [{"id": v["id"], "name": v.get("name", "Ovoz")} for v in json.loads(api("GET", "/voices", who=who))]
+        return json.loads(api("GET", "/voices", who=who))
     except (ApiError, ValueError):
         return []
+
+
+def my_voices(who: dict) -> list[dict]:
+    """Foydalanuvchining klon ovozlari — saytda yaratilganlari ham shu yerda."""
+    return [{"id": v["id"], "name": v.get("name", "Ovoz")} for v in all_voices(who) if v.get("mine", True)]
+
+
+def studio_voices(who: dict) -> list[dict]:
+    """Hammaga ochiq studiya ovozlari: har odamdan bittasi (oddiy kayfiyatdagisi), emotsiyalari teg bilan."""
+    best: dict = {}
+    for v in all_voices(who):
+        if v.get("mine", True) or not v.get("public"):
+            continue
+        g = v.get("group") or v["id"]
+        if g not in best or v.get("mood", "neutral") == "neutral":
+            best[g] = {"id": v["id"], "name": v.get("name", "Ovoz").split(" — ")[0]}
+    return list(best.values())
 
 
 def voice_label(u: dict, who: dict | None = None) -> str:
     v = u["voice"]
     if v.startswith("id:"):
         meta = next((x for x in (my_voices(who) if who else u["voices"]) if x["id"] == v[3:]), None)
-        return f"🧬 {meta['name']}" if meta else PRESETS["auto"][0]
+        if meta:
+            return f"🧬 {meta['name']}"
+        st = next((x for x in (studio_voices(who) if who else []) if x["id"] == v[3:]), None)
+        return f"⭐ {st['name']}" if st else PRESETS["auto"][0]
     return PRESETS.get(v, PRESETS["auto"])[0]
 
 
@@ -384,6 +403,7 @@ def kb(rows: list[list[tuple[str, str]]]) -> dict:
 def voices_kb(u: dict, who: dict) -> dict:
     mark = lambda key, label: ("✅ " if u["voice"] == key else "") + label  # noqa: E731
     items = [(mark(k, lbl), f"v:{k}") for k, (lbl, _) in PRESETS.items()]
+    items += [(mark(f"id:{x['id']}", "⭐ " + x["name"]), f"v:id:{x['id']}") for x in studio_voices(who)]
     items += [(mark(f"id:{x['id']}", "🧬 " + x["name"]), f"v:id:{x['id']}") for x in my_voices(who)]
     return kb([items[i:i + 2] for i in range(0, len(items), 2)])
 
@@ -458,7 +478,7 @@ def on_callback(cb: dict) -> None:
             note = "Saytga kirdingiz — brauzerga qayting"
         except ApiError as exc:
             note = str(exc)[:190]
-    elif kind == "v" and (val in PRESETS or any(f"id:{x['id']}" == val for x in my_voices(who))):
+    elif kind == "v" and (val in PRESETS or any(f"id:{x['id']}" == val for x in my_voices(who) + studio_voices(who))):
         u["voice"] = val
         note = f"Ovoz: {voice_label(u, who)}"
     elif kind == "m" and val in MOODS:

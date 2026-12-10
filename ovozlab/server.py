@@ -181,13 +181,20 @@ def _charge(request: Request, kind: str, amount: int, detail: str = "") -> dict:
     return {"X-Tokens-Used": str(amount), "X-Tokens-Left": "unlimited" if accounts.is_unlimited(u) else str(left)}
 
 
-def _voice_meta(request: Request, voice_id: str) -> dict:
+def _can_use(request: Request, meta: dict) -> bool:
+    """O'z ovozi yoki hammaga ochiq studiya ovozi."""
+    return _visible(request, meta) or bool(meta.get("public"))
+
+
+def _voice_meta(request: Request, voice_id: str, edit: bool = False) -> dict:
     try:
         meta = voices.get_meta(voice_id)
     except KeyError:
         raise HTTPException(404, "Ovoz topilmadi")
-    if not _visible(request, meta):
+    if not _can_use(request, meta):
         raise HTTPException(404, "Ovoz topilmadi")
+    if edit and not _visible(request, meta):
+        raise HTTPException(403, "Bu studiya ovozi — uni faqat admin o'zgartira oladi")
     return meta
 
 
@@ -412,7 +419,10 @@ def open_folder(target: Literal["models", "data", "home", "app"]):
 # ------------------------------------------------------------------- voices
 @app.get("/voices")
 def list_voices(request: Request):
-    return [v for v in voices.list_all() if _visible(request, v)]
+    """O'z ovozlaringiz va studiya ovozlari. ``mine`` — o'zgartirish mumkin, ``public`` — hammaga ochiq,
+    ``group`` — bir odamning kayfiyat profillari, ``mood`` — yozuv kayfiyati."""
+    return [{**v, "mine": _visible(request, v), "public": bool(v.get("public"))}
+            for v in voices.list_all() if _can_use(request, v)]
 
 
 @app.get("/voices/{voice_id}")
@@ -430,25 +440,35 @@ def get_voice_reference(request: Request, voice_id: str):
 
 
 class VoiceUpdate(BaseModel):
-    name: str = Field(..., min_length=1, max_length=80)
+    name: Optional[str] = Field(None, min_length=1, max_length=80)
+    public: Optional[bool] = Field(None, description="Studiya ovozi: hammaga ochiq (faqat admin)")
 
 
 @app.patch("/voices/{voice_id}")
 def update_voice(request: Request, voice_id: str, body: VoiceUpdate):
-    """Ovoz nomini o'zgartirish."""
-    _voice_meta(request, voice_id)
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(400, "Nom bo'sh bo'lmasligi kerak")
+    """Ovoz nomini o'zgartirish yoki (admin) uni barcha kayfiyatlari bilan hammaga ochish."""
+    _voice_meta(request, voice_id, edit=True)
     try:
-        return voices.rename(voice_id, name)
+        meta = voices.get_meta(voice_id)
+        if body.public is not None:
+            u = _user(request)
+            if ACCOUNTS and getattr(request.state, "source", "") != "service" and (not u or u["role"] != "admin"):
+                raise HTTPException(403, "Studiya ovozini faqat admin ocha oladi")
+            voices.set_public(voice_id, body.public)
+            meta = voices.get_meta(voice_id)
+        if body.name is not None:
+            name = body.name.strip()
+            if not name:
+                raise HTTPException(400, "Nom bo'sh bo'lmasligi kerak")
+            meta = voices.rename(voice_id, name)
+        return meta
     except KeyError:
         raise HTTPException(404, "Ovoz topilmadi")
 
 
 @app.delete("/voices/{voice_id}")
 def delete_voice(request: Request, voice_id: str):
-    _voice_meta(request, voice_id)
+    _voice_meta(request, voice_id, edit=True)
     try:
         voices.delete(voice_id)
     except KeyError:
@@ -603,10 +623,11 @@ async def _tts(request: Request, req: TTSRequest):
     mood = req.mood if req.mood and req.mood != "neutral" else None
     mood_source = None
     if req.voice_id:
-        _voice_meta(request, req.voice_id)
+        vmeta = _voice_meta(request, req.voice_id)
         try:
             if mood:
-                sib = await run_in_threadpool(voices.find_mood_sibling, req.voice_id, mood)
+                sib = await run_in_threadpool(voices.find_mood_sibling, req.voice_id, mood,
+                                              not _visible(request, vmeta))
                 if sib:
                     voice_used, mood_source, mood = sib["id"], "profile", None  # haqiqiy kayfiyat
             prompt = await run_in_threadpool(voices.load_prompt, voice_used)
@@ -636,7 +657,7 @@ async def _tts(request: Request, req: TTSRequest):
     return _audio_response(samples, req.format, req.voice_id or "ovozlab", headers)
 
 
-def _render_tagged(req: TTSRequest, text: str, lang: str):
+def _render_tagged(req: TTSRequest, text: str, lang: str, public_only: bool = False):
     """Teglar bilan: matn bo'laklarga bo'linadi, har biri o'z kayfiyatida yaratiladi va birlashtiriladi."""
     try:
         segs = tags.parse(text, req.mood or "neutral")
@@ -657,7 +678,7 @@ def _render_tagged(req: TTSRequest, text: str, lang: str):
             return prompts[mood]
         res = (base_prompt, mood if mood != "neutral" else None, req.instruct)
         if req.voice_id:
-            sib = voices.find_mood_sibling(req.voice_id, mood)
+            sib = voices.find_mood_sibling(req.voice_id, mood, public_only)
             if sib:
                 res = (voices.load_prompt(sib["id"]), None, None)
         elif req.instruct and mood == "whisper" and "whisper" not in req.instruct.lower():
@@ -682,12 +703,12 @@ def _render_tagged(req: TTSRequest, text: str, lang: str):
 
 
 async def _tts_tagged(request: Request, req: TTSRequest, text: str, lang: str, cost: int):
-    voice_name = None
+    voice_name, public_only = None, False
     if req.voice_id:
-        _voice_meta(request, req.voice_id)
-        voice_name = voices.get_meta(req.voice_id).get("name")
+        vmeta = _voice_meta(request, req.voice_id)
+        voice_name, public_only = vmeta.get("name"), not _visible(request, vmeta)
     try:
-        samples, source, n = await run_in_threadpool(_render_tagged, req, text, lang)
+        samples, source, n = await run_in_threadpool(_render_tagged, req, text, lang, public_only)
     except HTTPException:
         raise
     except KeyError:

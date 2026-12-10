@@ -571,3 +571,21 @@ a { color: inherit; }
 @media (max-width: 860px) {
   .tag-pop { position: fixed; left: 8px !important; right: 8px !important; bottom: 120px; width: auto; max-height: 55vh; }
 }
+
+/* ================= emotsiya to'plami (ovozlar sahifasi) ================= */
+.grid-title { grid-column: 1 / -1; font-size: 13px; font-weight: 600; color: var(--muted); margin: 6px 0 -2px; display: flex; gap: 10px; align-items: baseline; }
+.grid-title span { font-weight: 400; color: var(--faint); font-size: 12px; }
+.grid-title:not(:first-child) { margin-top: 18px; }
+.voice-card.studio { border-color: color-mix(in srgb, var(--accent) 35%, var(--border)); }
+.badge.studio-b { background: var(--accent-soft); color: var(--accent-text); gap: 4px; }
+.emos { display: flex; flex-wrap: wrap; gap: 6px; }
+.emo { display: inline-flex; align-items: center; gap: 4px; border-radius: 999px; padding: 4px 10px 4px 8px; font: 500 12.5px/1.3 var(--font); border: 1px solid var(--border); background: var(--bg); color: var(--text-2); cursor: pointer; }
+.emo.on { background: var(--accent-soft); border-color: transparent; color: var(--accent-text); }
+.emo.on:hover { border-color: var(--accent); }
+.emo.add { border-style: dashed; color: var(--muted); }
+.emo.add:hover { border-color: var(--accent); color: var(--accent-text); }
+.emo .x { border: 0; background: none; padding: 0; margin-left: 2px; color: inherit; opacity: .45; display: none; cursor: pointer; }
+.emo.on:hover .x { display: inline-flex; }
+.emo .x:hover { opacity: 1; }
+.pub { display: inline-flex; align-items: center; gap: 7px; font-size: 12.5px; color: var(--text-2); cursor: pointer; margin-left: 4px; }
+@media (hover: none) { .emo.on .x { display: inline-flex; } }
