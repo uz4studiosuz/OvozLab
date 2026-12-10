@@ -70,12 +70,9 @@ _add("sound", "kuladi", "Kuladi", "sound", "laughter", ["laughs", "laughing", "l
                                                        "giggles", "kulgi", "kulib"])
 _add("sound", "xo'rsinadi", "Xo'rsinadi", "sound", "sigh", ["sighs", "sighing", "sigh", "xorsinadi", "exhales",
                                                            "sharp exhale"])
-_add("sound", "hayron", "Hayron (ah!)", "sound", "surprise-ah", ["gasps", "gasping", "surprised", "surprise"])
-_add("sound", "voy", "Voy!", "sound", "surprise-wa", ["wow"])
+_add("sound", "hayron", "Hayron (ah!)", "sound", "surprise-ah", ["gasps", "gasping", "surprised", "surprise", "wow", "voy"])
 _add("sound", "oho", "Oho!", "sound", "surprise-oh", ["oh"])
 _add("sound", "norozi", "Norozi (hmm)", "sound", "dissatisfaction-hnn", ["scoffs", "scoffing", "hmm", "hmph"])
-_add("sound", "savol", "Savol ohangi", "sound", "question-ah", ["question", "asking"])
-_add("sound", "tasdiq", "Tasdiq (aha)", "sound", "confirmation-en", ["confirming", "aha"])
 
 # --- Pauzalar
 _add("pause", "pauza", "Pauza", "pause", 0.6, ["pause"])

@@ -54,8 +54,10 @@ function toast(msg, err = false) {
 // Tarmoq bir lahza uzilsa (tunnel qayta ulanayotganda) — o'qish so'rovlarini qayta urinamiz.
 // POST qayta yuborilmaydi: ish bajarilib bo'lgan bo'lsa token ikki marta yechilmasin.
 const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+const newKey = () => (crypto.randomUUID ? crypto.randomUUID() : Date.now().toString(36) + Math.random().toString(36).slice(2));
 async function netFetch(path, opts = {}) {
-  const safe = !opts.method || /^(GET|HEAD)$/i.test(opts.method);
+  // Idempotency-Key bor POST ham xavfsiz: server bir xil kalitni qayta bajarmaydi
+  const safe = !opts.method || /^(GET|HEAD)$/i.test(opts.method) || !!(opts.headers && opts.headers['Idempotency-Key']);
   const tries = safe ? 4 : 1;
   for (let i = 1; ; i++) {
     try {
@@ -430,7 +432,7 @@ async function generate() {
   }
   const t0 = performance.now();
   try {
-    const r = await api('/tts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    const r = await api('/tts', { method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': newKey() }, body: JSON.stringify(body) });
     const id = r.headers.get('X-History-Id');
     const url = URL.createObjectURL(await r.blob());
     const dur = r.headers.get('X-Audio-Duration');

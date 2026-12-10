@@ -6,6 +6,7 @@ Ilova oynasi bilan:                 uv run python -m ovozlab
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import os
 import secrets
@@ -550,10 +551,47 @@ async def clone_voice(
     return JSONResponse(meta, headers=tokens)
 
 
+
+# ------------------------------------------------------------ idempotency
+# Brauzer "Aloqa uzildi" deb so'rovni qayta yuborsa, bir xil Idempotency-Key bilan kelgan so'rov qayta
+# bajarilmaydi (token ikki marta yechilmaydi): birinchisining natijasi qaytariladi yoki u tugashi kutiladi.
+_IDEM: dict[str, asyncio.Future] = {}
+IDEM_TTL_S = 600
+
+
+async def _idempotent(request: Request, run):
+    key = (request.headers.get("idempotency-key") or "").strip()[:80]
+    if not key:
+        return await run()
+    k = f"{_owner(request)}:{request.url.path}:{key}"
+    fut = _IDEM.get(k)
+    if fut is not None:
+        status, body, headers, media = await asyncio.shield(fut)
+        return Response(body, status_code=status, headers=headers, media_type=media)
+    loop = asyncio.get_running_loop()
+    fut = _IDEM[k] = loop.create_future()
+    try:
+        resp = await run()
+    except BaseException as exc:
+        _IDEM.pop(k, None)
+        if not fut.done():
+            fut.set_exception(exc)
+            fut.exception()  # "never retrieved" ogohlantirishi chiqmasin
+        raise
+    headers = {h: v for h, v in resp.headers.items() if h.lower() not in ("content-length", "content-type")}
+    fut.set_result((resp.status_code, resp.body, headers, resp.media_type))
+    loop.call_later(IDEM_TTL_S, _IDEM.pop, k, None)
+    return resp
+
 # ---------------------------------------------------------------------- tts
 @app.post("/tts")
 async def tts(request: Request, req: TTSRequest):
-    """Matndan audio yaratadi. ``voice_id`` berilsa — klonlangan ovozda. Narx: har belgi uchun token."""
+    """Matndan audio yaratadi. ``voice_id`` berilsa — klonlangan ovozda. Narx: har belgi uchun token.
+    ``Idempotency-Key`` sarlavhasi bilan qayta yuborilgan so'rov qayta bajarilmaydi."""
+    return await _idempotent(request, lambda: _tts(request, req))
+
+
+async def _tts(request: Request, req: TTSRequest):
     _require_model()
     text = _check_text(req.text)
     lang = _language(req.language)

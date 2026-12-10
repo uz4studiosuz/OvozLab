@@ -43,7 +43,8 @@ PRESETS = {  # tugma nomi -> instruct
     "deep": ("🎙 Past ovoz", "male, very low pitch"),
     "whisper": ("🤫 Shivirlash", "female, whisper"),
 }
-MOODS = {"neutral": "😐 Oddiy", "happy": "😄 Quvnoq", "sad": "😢 G'amgin", "serious": "🧐 Jiddiy", "story": "📖 Hikoyachi"}
+MOODS = {"neutral": "😐 Oddiy", "happy": "😄 Quvnoq", "excited": "🤩 Hayajonli", "sad": "😢 G'amgin",
+         "angry": "😠 Jahldor", "serious": "🧐 Jiddiy", "calm": "😌 Xotirjam", "story": "📖 Hikoyachi"}
 SPEEDS = ["0.8", "1.0", "1.2", "1.5"]
 
 HELP = (
@@ -53,7 +54,8 @@ HELP = (
     "🎬 <b>Video yoki audio yuboring</b> — matn va <b>SRT subtitr</b> fayl (CapCut, Premiere uchun).\n\n"
     "<b>Sozlamalar:</b>\n"
     "/ovoz — ovozni tanlash\n"
-    "/kayfiyat — ohang: quvnoq, jiddiy, hikoyachi…\n"
+    "/kayfiyat — ohang: quvnoq, jahldor, hikoyachi…\n"
+    "/teglar — matn ichida emotsiya: [jahldor], [kuladi], [pauza]…\n"
     "/tezlik — o'qish tezligi\n"
     "/klon — o'z ovozingizni yaratish (5–15 soniyalik yozuvdan)\n"
     "/ochir — klonlangan ovozni o'chirish\n"
@@ -61,6 +63,21 @@ HELP = (
     "/sozlamalar — joriy sozlamalar\n"
     "/hisob — token balansi va sayt orqali kirish\n\n"
     "ℹ️ Fayl hajmi 20 MB gacha (Telegram cheklovi)."
+)
+
+
+TAGS_HELP = (
+    "🎭 <b>Matn ichida emotsiya</b>\n\n"
+    "Teg keyingi matnga keyingi tegcha amal qiladi:\n"
+    "<code>[quvnoq] Salom do'stlar! [kuladi] Bugun ajoyib kun. [pauza] [g'amgin] Lekin ertaga ketaman...</code>\n\n"
+    "<b>Emotsiya:</b> [quvnoq] [hayajonli] [o'ynoqi] [jahldor] [g'amgin] [jiddiy] [xotirjam] [charchagan] "
+    "[holsiz] [hikoyachi] [oddiy]\n"
+    "<b>Ijro:</b> [shivirlab] [sekin] [tez] [baland] [past]\n"
+    "<b>Tovushlar:</b> [kuladi] [xo'rsinadi] [hayron] [oho] [norozi]\n"
+    "<b>Pauza:</b> [pauza] [qisqa pauza] [uzun pauza]\n\n"
+    "Inglizcha teglar ham ishlaydi: [angry], [excited], [laughs], [whispering]…\n\n"
+    "💡 Eng haqiqiy emotsiya — ovozingizni shu kayfiyatda ham yozib qo'ysangiz (/klon). "
+    "Aks holda ohang va tezlik bilan taqlid qilinadi."
 )
 
 
@@ -393,6 +410,8 @@ def on_command(chat_id: int, u: dict, cmd: str, args: list[str], who: dict) -> N
         admin_command(chat_id, cmd, args, who)
     elif cmd == "/ovoz":
         send(chat_id, "Qaysi ovozda o'qiy?", reply_markup=voices_kb(u, who))
+    elif cmd in ("/teglar", "/tags", "/emotsiya"):
+        send(chat_id, TAGS_HELP)
     elif cmd == "/kayfiyat":
         rows = [[(("✅ " if u["mood"] == k else "") + v, f"m:{k}")] for k, v in MOODS.items()]
         send(chat_id, "Ohangni tanlang:", reply_markup=kb(rows))
@@ -581,7 +600,8 @@ def migrate_voice_owners() -> None:
 
 # ------------------------------------------------------------------ loop
 COMMANDS = [
-    ("ovoz", "Ovozni tanlash"), ("kayfiyat", "Ohang: quvnoq, jiddiy…"), ("tezlik", "O'qish tezligi"),
+    ("ovoz", "Ovozni tanlash"), ("kayfiyat", "Ohang: quvnoq, jiddiy…"), ("teglar", "Matn ichida emotsiya teglari"),
+    ("tezlik", "O'qish tezligi"),
     ("klon", "O'z ovozingizni yaratish"), ("qator", "Subtitr: 1 yoki 2 qator"), ("ochir", "Klon ovozni o'chirish"),
     ("sozlamalar", "Joriy sozlamalar"), ("hisob", "Token balansi va sayt"), ("help", "Yordam"),
 ]
