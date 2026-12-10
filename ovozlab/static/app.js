@@ -48,8 +48,26 @@ function toast(msg, err = false) {
   const t = document.createElement('div'); t.className = 'toast' + (err ? ' err' : ''); t.textContent = msg;
   $('#toasts').append(t); setTimeout(() => t.remove(), err ? 6000 : 3200);
 }
+// Tarmoq bir lahza uzilsa (tunnel qayta ulanayotganda) — o'qish so'rovlarini qayta urinamiz.
+// POST qayta yuborilmaydi: ish bajarilib bo'lgan bo'lsa token ikki marta yechilmasin.
+const sleep = (ms) => new Promise(res => setTimeout(res, ms));
+async function netFetch(path, opts = {}) {
+  const safe = !opts.method || /^(GET|HEAD)$/i.test(opts.method);
+  const tries = safe ? 4 : 1;
+  for (let i = 1; ; i++) {
+    try {
+      const r = await fetch(path, opts);
+      if (safe && i < tries && [502, 503, 504, 520, 521, 522, 523, 524, 530].includes(r.status)) { await sleep(600 * i); continue; }
+      return r;
+    } catch (e) {
+      if (i >= tries) throw new Error(safe ? "Serverga ulanib bo'lmadi. Internetni tekshirib, sahifani yangilang."
+                                          : "Aloqa uzilib qoldi. Birozdan so'ng qayta urinib ko'ring.");
+      await sleep(600 * i);
+    }
+  }
+}
 async function api(path, opts = {}) {
-  const r = await fetch(path, opts);
+  const r = await netFetch(path, opts);
   if (r.status === 401 && SRV.on && !path.startsWith('/auth/')) { showLogin(); }
   if (!r.ok) {
     let msg = `${r.status} ${r.statusText}`;
@@ -1014,7 +1032,7 @@ function afterLogin() {
   loadVoices().catch(() => {});
 }
 async function refreshMe() {
-  try { const r = await fetch('/account/me'); if (!r.ok) return false; SRV.me = await r.json(); renderMe(); return true; }
+  try { const r = await netFetch('/account/me'); if (!r.ok) return false; SRV.me = await r.json(); renderMe(); return true; }
   catch { return false; }
 }
 function tokensLeft(r) {
@@ -1071,7 +1089,7 @@ async function loginViaBot() {
   loginPoll = setInterval(async () => {
     if (Date.now() - t0 > c.ttl * 1000) { clearInterval(loginPoll); hint.textContent = 'Vaqt tugadi, qaytadan bosing'; return; }
     try {
-      const r = await fetch('/auth/code/' + c.code);
+      const r = await netFetch('/auth/code/' + c.code);
       const j = await r.json();
       if (!r.ok) { clearInterval(loginPoll); hint.textContent = j.detail || 'Xato'; return; }
       if (j.status === 'pending') return;
