@@ -3,10 +3,10 @@
 
 const GITHUB_URL = 'https://github.com/uz4studiosuz/OvozLab';
 const MAX_CHARS = 5000;
-const TAGS = [
-  ['[laughter]', 'Kulgi'], ['[sigh]', "Xo'rsinish"], ['[surprise-ah]', 'Hayrat — ah'], ['[surprise-oh]', 'Hayrat — oh'],
-  ['[question-ah]', 'Savol ohangi'], ['[dissatisfaction-hnn]', 'Norozilik'], ['[confirmation-en]', 'Tasdiqlash'],
-];
+// Teglar katalogi serverdan (/tags) keladi.
+let TAGCAT = { categories: [], native: [] };
+const TAGMAP = new Map();  // normallashgan nom -> {kind, label, tag}
+const normTag = (s) => s.trim().toLowerCase().replace(/[ʻʼ`’]/g, "'").replace(/\s+/g, ' ');
 
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
@@ -14,8 +14,11 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<'
 const icon = (id, cls = 'icon sm') => `<svg class="${cls}"><use href="#${id}"/></svg>`;
 const isDesktop = () => !!(window.pywebview && window.pywebview.api);
 
-const MOOD_LABEL = { neutral: 'Oddiy', happy: 'Quvnoq', sad: "G'amgin", serious: 'Jiddiy', story: 'Hikoyachi' };
-const MOOD_SUFFIX = { neutral: '', happy: 'quvnoq', sad: "g'amgin", serious: 'jiddiy', story: 'hikoya' };
+const MOOD_LABEL = { neutral: 'Oddiy', happy: 'Quvnoq', excited: 'Hayajonli', playful: "O'ynoqi", sad: "G'amgin",
+  angry: 'Jahldor', serious: 'Jiddiy', calm: 'Xotirjam', tired: 'Charchagan', weak: 'Holsiz', whisper: 'Shivirlab', story: 'Hikoyachi' };
+const MOOD_SUFFIX = { neutral: '', happy: 'quvnoq', excited: 'hayajonli', playful: "o'ynoqi", sad: "g'amgin", angry: 'jahldor',
+  serious: 'jiddiy', calm: 'xotirjam', tired: 'charchagan', weak: 'holsiz', whisper: 'shivir', story: 'hikoya' };
+const MOOD_PICK = ['neutral', 'happy', 'excited', 'sad', 'angry', 'serious', 'calm', 'story'];
 const SRV = { on: false, me: null, cfg: null };  // server rejimi (sayt): Telegram hisob, tokenlar
 const state = {
   mood: 'neutral',
@@ -149,7 +152,10 @@ function renderReady(h) {
 const ta = $('#text'), backdrop = $('#hlBackdrop');
 function syncEditor() {
   const v = ta.value;
-  backdrop.innerHTML = esc(v).replace(/\[[a-z-]+\]/g, m => `<mark>${m}</mark>`) + '\n';
+  backdrop.innerHTML = esc(v).replace(/\[([^\[\]\n]{1,40})\]/g, (m, name) => {
+    const t = tagInfo(name.replace(/&#39;/g, "'").replace(/&amp;/g, '&'));
+    return `<mark class="${t ? 't-' + t.kind : 't-bad'}">${m}</mark>`;
+  }) + '\n';
   ta.style.height = 'auto'; ta.style.height = Math.max(360, ta.scrollHeight) + 'px';
   const n = v.length;
   $('#count').textContent = `${n.toLocaleString('uz-UZ').replace(/,/g, ' ')} / 5 000 belgi`;
@@ -159,19 +165,92 @@ function syncEditor() {
 ta.addEventListener('input', syncEditor);
 try { const saved = localStorage.getItem('ovozlab.text'); if (saved) ta.value = saved; } catch {}
 
-$('#tagMenu').innerHTML = `<div class="menu-title" style="display:flex;justify-content:space-between;align-items:center">His-tuyg'u teglari <span class="badge">Tajribaviy</span></div>` +
-  TAGS.map(([t, n]) => `<button class="menu-item" data-tag="${t}">${n}<span class="sub"><span class="tag-code">${t}</span></span></button>`).join('') +
-  `<div class="menu-sep"></div><div class="hint" style="padding:4px 10px 8px;white-space:normal;max-width:310px">Model teglarni asosan ingliz va xitoy tilida o'rgangan, o'zbekcha matnda ko'pincha sezilmaydi. Eng ishonchli yo'l — kayfiyatli ovoz profili.</div>
-  <button class="menu-item" data-mood-clone="happy">${icon('i-mic')}Kayfiyatli ovoz yozish<span class="sub">tavsiya</span></button>`;
-$('#tagBtn').onclick = (e) => { e.stopPropagation(); const m = $('#tagMenu'); closeMenus(m); m.hidden = !m.hidden; };
-$('#tagMenu').onclick = (e) => {
-  const mc = e.target.closest('[data-mood-clone]'); if (mc) { closeMenus(); return openClone({ mode: 'record', mood: mc.dataset.moodClone }); }
-  const b = e.target.closest('[data-tag]'); if (!b) return;
-  const s = ta.selectionStart ?? ta.value.length, en = ta.selectionEnd ?? s;
-  const before = ta.value.slice(0, s), ins = (before && !/\s$/.test(before) ? ' ' : '') + b.dataset.tag + ' ';
-  ta.value = before + ins + ta.value.slice(en);
-  ta.focus(); ta.selectionStart = ta.selectionEnd = s + ins.length; syncEditor(); closeMenus();
+function tagInfo(name) {
+  const n = normTag(name);
+  if (TAGMAP.has(n)) return TAGMAP.get(n);
+  for (const part of n.split(',')) if (TAGMAP.has(part.trim())) return TAGMAP.get(part.trim());
+  return null;
+}
+async function loadTags() {
+  try { TAGCAT = await json('/tags'); } catch { return; }
+  TAGMAP.clear();
+  for (const c of TAGCAT.categories) for (const t of c.tags) {
+    const info = { kind: t.kind, label: t.label, tag: t.tag, mood: t.mood };
+    for (const n of [t.tag.slice(1, -1), ...(t.aliases || [])]) TAGMAP.set(normTag(n), info);
+  }
+  for (const n of TAGCAT.native || []) if (!TAGMAP.has(n)) TAGMAP.set(n, { kind: 'sound', label: n, tag: `[${n}]` });
+  renderTagMenu(); syncEditor();
+}
+const TAG_HINT = {
+  emotion: "keyingi emotsiya tegigacha shu kayfiyatda",
+  delivery: 'tezlik va balandlik',
+  sound: "model o'zi chiqaradigan tovush",
+  pause: "shu joyda jimlik",
 };
+let tagFromBracket = false;  // menyu matnda "[" yozilgani uchun ochilganmi
+function renderTagMenu(q = '') {
+  const m = $('#tagMenu'); q = normTag(q);
+  if (!$('#tpSearch', m)) {
+    m.innerHTML = `<div class="tp-head"><input class="input tp-search" id="tpSearch" placeholder="Teg qidirish…" autocomplete="off"></div>
+      <div class="tp-body" id="tpBody"></div>
+      <div class="tp-foot">${icon('i-mic', 'icon xs')}<span>Haqiqiy emotsiya — ovozni shu kayfiyatda yozib qo'yilsa.</span><button class="link" data-mood-clone>Yozish</button></div>`;
+    $('#tpSearch', m).oninput = (e) => renderTagMenu(e.target.value);
+    $('#tpSearch', m).onkeydown = (e) => {
+      if (e.key === 'Escape') { closeTagMenu(); ta.focus(); }
+      if (e.key === 'Enter') { e.preventDefault(); $('#tpBody [data-tag]', m)?.click(); }
+    };
+  }
+  const cats = TAGCAT.categories.map(c => {
+    const list = c.tags.filter(t => !q || normTag(t.label).includes(q) || t.tag.includes(q) || (t.aliases || []).some(a => a.includes(q)));
+    return list.length ? `<div class="tp-cat"><div class="tp-title">${esc(c.label)}<span>${esc(TAG_HINT[c.id] || '')}</span></div>
+      <div class="tp-chips">${list.map(t => `<button class="chip t-${t.kind}" data-tag="${esc(t.tag)}" title="${esc(t.label)}">${esc(t.tag)}</button>`).join('')}</div></div>` : '';
+  }).join('');
+  $('#tpBody', m).innerHTML = cats || `<div class="hint" style="padding:14px 4px">Hech narsa topilmadi</div>`;
+}
+function openTagMenu(fromBracket = false) {
+  const m = $('#tagMenu'); closeMenus(m); tagFromBracket = fromBracket;
+  m.hidden = false; renderTagMenu(); $('#tpSearch').value = ''; renderTagMenu();
+  if (!fromBracket && matchMedia('(pointer:fine)').matches) $('#tpSearch').focus();
+}
+function closeTagMenu() { $('#tagMenu').hidden = true; tagFromBracket = false; }
+function insertTag(tag) {
+  let s = ta.selectionStart ?? ta.value.length;
+  const en = ta.selectionEnd ?? s;
+  if (tagFromBracket && ta.value[s - 1] === '[') s -= 1;  // yozilgan "[" o'rniga
+  const before = ta.value.slice(0, s), after = ta.value.slice(en);
+  const ins = (before && !/\s$/.test(before) ? ' ' : '') + tag + (after.startsWith(' ') ? '' : ' ');
+  ta.value = before + ins + after;
+  ta.focus(); ta.selectionStart = ta.selectionEnd = s + ins.length; syncEditor(); closeTagMenu();
+}
+$('#tagBtn').onclick = (e) => { e.stopPropagation(); $('#tagMenu').hidden ? openTagMenu() : closeTagMenu(); };
+$('#tagMenu').onclick = (e) => {
+  e.stopPropagation();
+  if (e.target.closest('[data-mood-clone]')) {
+    closeMenus(); const v = voiceById(state.voiceId);
+    return openClone({ mode: 'record', mood: state.mood !== 'neutral' ? state.mood : 'happy', name: v ? voiceBase(v.name) : '' });
+  }
+  const b = e.target.closest('[data-tag]'); if (b) insertTag(b.dataset.tag);
+};
+ta.addEventListener('input', (e) => {
+  if (e.data === '[') return openTagMenu(true);
+  if (!tagFromBracket || $('#tagMenu').hidden) return;
+  // "[" dan keyin yozilayotgan so'z bilan filtrlash
+  const upto = ta.value.slice(0, ta.selectionStart), i = upto.lastIndexOf('[');
+  const q = i >= 0 ? upto.slice(i + 1) : '';
+  if (i < 0 || /[\]\n]/.test(q) || q.length > 24) closeTagMenu(); else renderTagMenu(q);
+});
+ta.addEventListener('keydown', (e) => {
+  if (!tagFromBracket || $('#tagMenu').hidden) return;
+  if (e.key === 'Escape') { e.preventDefault(); closeTagMenu(); }
+  if (e.key === 'Enter' || e.key === 'Tab') {
+    const first = $('#tpBody [data-tag]'); if (!first) return;
+    e.preventDefault();
+    const upto = ta.value.slice(0, ta.selectionStart), i = upto.lastIndexOf('[');
+    if (i >= 0) ta.setRangeText('', i + 1, ta.selectionStart, 'end');  // yozilgan qidiruvni olib tashlaymiz
+    insertTag(first.dataset.tag);
+  }
+});
+$('#moodPick').innerHTML = MOOD_PICK.map(k => `<button class="mood${k === 'neutral' ? ' on' : ''}" data-mood="${k}">${MOOD_LABEL[k]}</button>`).join('');
 
 /* ---------------- side panel controls ---------------- */
 function seg(id, cb) {
@@ -359,7 +438,9 @@ async function generate() {
     const used = voiceById(r.headers.get('X-Voice-Used')) || v;
     const ms = r.headers.get('X-Mood-Source'), ml = MOOD_LABEL[state.mood];
     tokensLeft(r);
-    const moodTxt = ms === 'profile' ? ` · ${ml} (yozuvdan)` : ms === 'approx' ? ` · ${ml} (taxminiy)` : '';
+    const segs = +(r.headers.get('X-Segments') || 0);
+    const moodTxt = segs ? ` · ${segs} bo'lak${ms === 'profile' ? ', emotsiya yozuvdan' : ms === 'mixed' ? ', emotsiya qisman yozuvdan' : ms === 'approx' ? ', emotsiya taxminiy' : ''}`
+      : ms === 'profile' ? ` · ${ml} (yozuvdan)` : ms === 'approx' ? ` · ${ml} (taxminiy)` : '';
     await playUrl(url, used ? used.name : 'Avtomatik ovoz', `${(+dur).toFixed(1)}s · ${((performance.now() - t0) / 1000).toFixed(1)}s da yaratildi${moodTxt}`, id, text);
     if (!$('[data-pane="history"]').hidden) loadHistory();
   } catch (e) { toast(e.message, true); }
@@ -423,6 +504,26 @@ const MOODS = {
   story: { label: 'Hikoyachi', suffix: 'hikoya', how: 'Ertak aytayotgandek, ifodali o\'qing', scripts: [
     "Qadim zamonlarda, tog'lar orasidagi kichik bir qishloqda, juda dono va mehribon bir chol yashagan ekan. Uning bog'ida sehrli olma daraxti o'sar ekan.",
     "Va shu payt eshik sekin ochildi... Xonaga kim kirganini ko'rib, hammamiz hayratdan qotib qoldik. Bu haqiqatan ham u edi!",
+  ] },
+  excited: { label: 'Hayajonli', suffix: 'hayajonli', how: "Juda xursand va hayajonda, baland ovozda o'qing", scripts: [
+    "Ishonmayman! Biz g'alaba qildik! Final o'yinida oxirgi daqiqada gol urdik, butun stadion o'rnidan turib ketdi!",
+    "Qarang, qarang! Osmonda kamalak paydo bo'ldi! Bunaqasini umrimda birinchi marta ko'ryapman, tezroq suratga oling!",
+  ] },
+  angry: { label: 'Jahldor', suffix: 'jahldor', how: "Jahl bilan, keskin va qattiq ovozda o'qing", scripts: [
+    "Necha marta aytaman senga?! Bu ishni bugun tugatishing kerak edi! Endi hammasi sening aybing bilan kechikdi!",
+    "Yetar! Boshqa bu gaplaringni eshitishni xohlamayman! Va'da berding, lekin yana hech narsa qilmading!",
+  ] },
+  calm: { label: 'Xotirjam', suffix: 'xotirjam', how: "Sekin, yumshoq va xotirjam ovozda o'qing", scripts: [
+    "Ko'zlaringizni yuming va chuqur nafas oling. Hech qayerga shoshilmang. Hozir faqat siz va sokin tun bor.",
+    "Hammasi joyida bo'ladi. Muammolar vaqtinchalik, ertalab hammasi boshqacha ko'rinadi. Shoshmasdan, bosqichma-bosqich hal qilamiz.",
+  ] },
+  tired: { label: 'Charchagan', suffix: 'charchagan', how: "Juda charchagan, uyqusiragan ohangda, sekin o'qing", scripts: [
+    "Voy, bugun juda charchadim... Ertalabdan beri tinmay ishladim. Hozir faqat uxlashni xohlayman.",
+    "Kechirasiz, ko'zlarim yumilib ketyapti... Ertaga gaplashsak bo'ladimi? Hozir hech narsaga kuchim qolmadi.",
+  ] },
+  whisper: { label: 'Shivirlab', suffix: 'shivir', how: "Ovoz chiqarmay, shivirlab o'qing", scripts: [
+    "Jim, sekinroq gapir... Hamma uxlab yotibdi. Sovg'ani stol ustiga qo'yib, tezda chiqib ketamiz.",
+    "Senga bir sir aytaman, lekin hech kimga aytma. Ertaga ustozning tug'ilgan kuni, biz unga kutilmagan bayram tayyorlayapmiz.",
   ] },
 };
 const REC_MAX_S = 20, REC_GOOD_MIN = 5, REC_GOOD_MAX = 15;
@@ -909,7 +1010,7 @@ async function startInstall() {
 
 /* ---------------- boot ---------------- */
 async function boot() {
-  syncEditor(); renderVoicePick();
+  syncEditor(); renderVoicePick(); loadTags();
   let h = null;
   try { h = await json('/health'); } catch {}
   if (h && h.server_mode) return serverBoot();

@@ -25,7 +25,7 @@ from fastapi.security import APIKeyHeader, HTTPAuthorizationCredentials, HTTPBea
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from ovozlab import __version__, accounts, config, firstrun, history, subtitles, voices
+from ovozlab import __version__, accounts, config, firstrun, history, subtitles, tags, voices
 from ovozlab.audio import decode
 from ovozlab.engine import encode_audio, engine
 
@@ -75,7 +75,7 @@ SERVER_MODE = os.environ.get("OVOZLAB_SERVER", "0") not in ("0", "", "false", "n
 ACCOUNTS = SERVER_MODE or os.environ.get("OVOZLAB_ACCOUNTS", "0") not in ("0", "", "false", "no")
 BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 SESSION_COOKIE = "ovozlab_session"
-_PUBLIC_PATHS = {"/", "/app", "/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json"}
+_PUBLIC_PATHS = {"/", "/app", "/health", "/docs", "/docs/oauth2-redirect", "/redoc", "/openapi.json", "/tags"}
 
 _bearer = HTTPBearer(auto_error=False, description="OvozLab API key")
 _header_key = APIKeyHeader(name="X-API-Key", auto_error=False, description="OvozLab API key")
@@ -261,13 +261,16 @@ def _audio_response(samples, fmt: str, filename: str, extra_headers: Optional[di
     headers = {
         "Content-Disposition": f'inline; filename="{filename}.{fmt}"',
         "X-Audio-Duration": f"{len(samples) / engine.sample_rate:.2f}",
-        "Access-Control-Expose-Headers": "X-Audio-Duration, X-History-Id, X-Mood-Source, X-Voice-Used, X-Tokens-Used, X-Tokens-Left",
+        "Access-Control-Expose-Headers": "X-Audio-Duration, X-History-Id, X-Mood-Source, X-Voice-Used, X-Segments, X-Tokens-Used, X-Tokens-Left",
     }
     headers.update(extra_headers or {})
     return Response(content=body, media_type=MEDIA[fmt], headers=headers)
 
 
 # ------------------------------------------------------------------- schemas
+MoodName = Literal["neutral", "happy", "excited", "playful", "sad", "angry", "serious", "calm", "tired", "weak",
+                   "whisper", "story"]
+
 class TTSRequest(BaseModel):
     text: str = Field(..., description="O'qiladigan matn (o'zbek tilida)")
     voice_id: Optional[str] = Field(None, description="/clone orqali yaratilgan ovoz ID si. Bo'sh — model o'zi tanlaydi")
@@ -281,7 +284,7 @@ class TTSRequest(BaseModel):
         description="Ovoz uslubi (vergul bilan): male/female, child/teenager/young adult/middle-aged/elderly, "
         "very low pitch ... very high pitch, whisper. Asosan voice_id siz rejimda ishlaydi",
     )
-    mood: Optional[Literal["neutral", "happy", "sad", "serious", "story"]] = Field(
+    mood: Optional[MoodName] = Field(
         None, description="Kayfiyat. Ovozning shu kayfiyatdagi profili bo'lsa o'sha ishlatiladi, aks holda taxminiy "
         "(tezlik + ohang)")
     save_history: bool = Field(True, description="Natijani tarixga saqlash")
@@ -514,7 +517,7 @@ async def clone_voice(
     ref_text: Optional[str] = Form(None, description="Audioda aytilgan matn. Bo'sh bo'lsa Whisper aniqlaydi"),
     name: str = Form("Mening ovozim"),
     language: str = Form("uz"),
-    mood: Optional[Literal["neutral", "happy", "sad", "serious", "story"]] = Form(None, description="Yozuv kayfiyati"),
+    mood: Optional[MoodName] = Form(None, description="Yozuv kayfiyati"),
 ):
     """Reference audio asosida yangi ovoz profilini yaratadi va saqlaydi."""
     _require_model()
@@ -554,8 +557,10 @@ async def tts(request: Request, req: TTSRequest):
     _require_model()
     text = _check_text(req.text)
     lang = _language(req.language)
-    cost = accounts.cost_tts(text)
+    cost = accounts.cost_tts(tags.spoken_text(text) or text)
     await run_in_threadpool(_need, request, cost)
+    if tags.has_tags(text):
+        return await _tts_tagged(request, req, text, lang, cost)
     prompt, voice_name, voice_used = None, None, req.voice_id
     mood = req.mood if req.mood and req.mood != "neutral" else None
     mood_source = None
@@ -591,6 +596,85 @@ async def tts(request: Request, req: TTSRequest):
         })
         headers["X-History-Id"] = rec["id"]
     return _audio_response(samples, req.format, req.voice_id or "ovozlab", headers)
+
+
+def _render_tagged(req: TTSRequest, text: str, lang: str):
+    """Teglar bilan: matn bo'laklarga bo'linadi, har biri o'z kayfiyatida yaratiladi va birlashtiriladi."""
+    try:
+        segs = tags.parse(text, req.mood or "neutral")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    if not any(s.text for s in segs):
+        raise HTTPException(400, "Matn bo'sh: faqat teglar qoldi")
+    seed = req.seed if req.seed is not None else secrets.randbelow(10_000)
+    base_prompt, prompts, sources = None, {}, set()
+    if req.voice_id:
+        base_prompt = voices.load_prompt(req.voice_id)
+    elif not req.instruct:
+        base_prompt = engine.anchor_prompt(seed)  # bir xil ovoz butun matn bo'ylab
+
+    def pick(mood: str):
+        """(prompt, taxminiy_kayfiyat, instruct). Ovozning shu kayfiyatdagi yozuvi bo'lsa — haqiqiy kayfiyat."""
+        if mood in prompts:
+            return prompts[mood]
+        res = (base_prompt, mood if mood != "neutral" else None, req.instruct)
+        if req.voice_id:
+            sib = voices.find_mood_sibling(req.voice_id, mood)
+            if sib:
+                res = (voices.load_prompt(sib["id"]), None, None)
+        elif req.instruct and mood == "whisper" and "whisper" not in req.instruct.lower():
+            res = (None, None, f"{req.instruct}, whisper")  # uslubli ovozda haqiqiy shivir
+        prompts[mood] = res
+        return res
+
+    parts = []
+    for sg in segs:
+        if sg.pause_s:
+            parts.append(sg.pause_s)
+            continue
+        prompt, approx, instruct = pick(sg.mood)
+        if sg.mood != "neutral":
+            sources.add("approx" if approx else "profile")
+        speed = (req.speed or 1.0) * sg.speed_k
+        audio = engine.synthesize(sg.text, lang, prompt, None, None, speed, req.num_step, seed, instruct, approx)
+        gain = tags.MOODS.get(approx or "neutral", tags.MOODS["neutral"])[2] * sg.gain_k
+        parts.append((audio, gain))
+    source = "none" if not sources else sources.pop() if len(sources) == 1 else "mixed"
+    return engine.join(parts), source, len(segs)
+
+
+async def _tts_tagged(request: Request, req: TTSRequest, text: str, lang: str, cost: int):
+    voice_name = None
+    if req.voice_id:
+        _voice_meta(request, req.voice_id)
+        voice_name = voices.get_meta(req.voice_id).get("name")
+    try:
+        samples, source, n = await run_in_threadpool(_render_tagged, req, text, lang)
+    except HTTPException:
+        raise
+    except KeyError:
+        raise HTTPException(404, "Ovoz topilmadi")
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    except Exception as exc:
+        logger.exception("TTS xatosi")
+        raise HTTPException(500, f"TTS xatosi: {exc}") from exc
+    headers = {"X-Mood-Source": source, "X-Voice-Used": req.voice_id or "", "X-Segments": str(n)}
+    headers.update(await run_in_threadpool(_charge, request, "tts", cost, text[:80]))
+    if req.save_history:
+        rec = await run_in_threadpool(history.add, samples, engine.sample_rate, {
+            "text": text, "voice_id": req.voice_id, "voice_name": voice_name or "Avtomatik",
+            "instruct": req.instruct, "speed": req.speed, "num_step": req.num_step, "seed": req.seed,
+            "mood": req.mood, "mood_source": source, "owner": _owner(request),
+        })
+        headers["X-History-Id"] = rec["id"]
+    return _audio_response(samples, req.format, req.voice_id or "ovozlab", headers)
+
+
+@app.get("/tags", tags=["tts"])
+def tag_catalog():
+    """Matnda ishlatiladigan [teg]lar ro'yxati: emotsiya, ijro, tovushlar, pauza."""
+    return tags.catalog()
 
 
 @app.post("/tts/instant")

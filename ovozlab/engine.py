@@ -84,6 +84,8 @@ def _prefetch_weights(stop: threading.Event) -> None:
 # tilida o'rgangan: o'zbekcha matnda bu buyruqlar deyarli sezilmaydi (o'lchovda keksa ayol F0 = 250 Hz,
 # yosh ayol bilan bir xil). Shuning uchun uslub avval inglizcha jumlada yaratiladi (keksa ayol: ~175 Hz),
 # keyin o'sha ovoz klon sifatida o'zbekcha matnga qo'llanadi. Natija keshlanadi — uslub har safar bir xil.
+ANCHOR_TEXT = ("Assalomu alaykum. Bugun sizga qisqa bir voqeani aytib bermoqchiman, "
+               "shuning uchun diqqat bilan tinglang.")
 STYLE_BRIDGE_TEXT = ("My dear friends, today I would like to tell you a short story "
                      "about a quiet little village by the river.")
 # Seed'lar solishtirilganda 11 eng aniq farq berdi: keksa ayol 175 Hz / yosh ayol 211 Hz, keksa erkak 104 Hz.
@@ -93,15 +95,9 @@ STYLE_SPEED = {"elderly": 0.93}  # keksalar sekinroq gapiradi
 # hisoblaydi va so'zlar tushib qoladi (ayniqsa kayfiyat tezlatganda). Shu farqni qoplaymiz.
 STYLE_BASE_SPEED = float(os.environ.get("OVOZLAB_STYLE_SPEED", "0.85"))
 
-# Taxminiy kayfiyat: (tezlik koeffitsienti, ohang siljishi yarim tonlarda, ovoz balandligi).
-# Haqiqiy kayfiyat faqat kayfiyatli reference yozuvdan keladi (voices.find_mood_sibling).
-MOODS = {
-    "neutral": (1.00, 0.0, 1.00),
-    "happy": (1.08, 1.5, 1.06),
-    "sad": (0.88, -1.5, 0.88),
-    "serious": (0.95, -0.7, 1.00),
-    "story": (0.94, 0.4, 1.00),
-}
+# Taxminiy kayfiyat: (tezlik, ohang yarim tonlarda, balandlik, drayv) — ovozning o'sha kayfiyatdagi yozuvi
+# bo'lmaganda ishlatiladi. Haqiqiy kayfiyat kayfiyatli reference yozuvdan keladi (voices.find_mood_sibling).
+from .tags import MOODS  # noqa: E402
 
 
 class Engine:
@@ -290,6 +286,7 @@ class Engine:
         seed: Optional[int] = None,
         instruct: Optional[str] = None,
         mood: Optional[str] = None,
+        gain_k: float = 1.0,
     ) -> np.ndarray:
         """Matndan audio. ``instruct`` (ovoz uslubi) faqat voice_prompt/ref_audio bo'lmaganda ishlatiladi;
         ``mood`` — taxminiy kayfiyat (tezlik + ohang); haqiqiy kayfiyatli profilni server o'zi tanlaydi."""
@@ -301,7 +298,8 @@ class Engine:
             for item, k in STYLE_SPEED.items():
                 if item in instruct.lower():
                     speed = (speed or 1.0) * k
-        speed_k, semitones, gain = MOODS.get(mood or "neutral", MOODS["neutral"])
+        speed_k, semitones, gain, drive = MOODS.get(mood or "neutral", MOODS["neutral"])
+        gain *= gain_k
         if speed_k != 1.0:
             speed = (speed or 1.0) * speed_k
         with self._gen_lock:
@@ -320,8 +318,52 @@ class Engine:
             import torchaudio.functional as AF
 
             wav = AF.pitch_shift(wav.reshape(1, -1), self.sample_rate, semitones)
-        arr = wav.numpy().squeeze() * gain
-        return np.clip(arr, -1.0, 1.0)
+        arr = wav.numpy().squeeze()
+        if drive:
+            # Jahl/hayajon: yengil siqish — ovoz "zichroq" va kuchliroq eshitiladi
+            k = 1.0 + 3.0 * drive
+            peak = float(np.max(np.abs(arr))) or 1.0
+            arr = np.tanh(arr / peak * k) / np.tanh(k) * peak
+        return np.clip(arr * gain, -1.0, 1.0)
+
+    def anchor_prompt(self, seed: int):
+        """Avtomatik ovoz uchun bitta "langar" ovoz: teglar bilan bo'laklab yaratilganda har bo'lak boshqa
+        odam ovozida chiqmasligi uchun. Seed bo'yicha keshlanadi."""
+        key = f"anchor|{seed}"
+        with self._style_lock:
+            if key in self._styles:
+                return self._styles[key]
+            model = self.ensure_loaded()
+            with self._gen_lock:
+                ref = model.generate(text=ANCHOR_TEXT, language="uz", seed=seed, num_step=32)
+                p = model.create_voice_clone_prompt(
+                    ref_audio=(ref[0].detach().float().cpu(), self.sample_rate), ref_text=ANCHOR_TEXT)
+            self._styles[key] = p
+            return p
+
+    def join(self, parts: list, gap_s: float = 0.12) -> np.ndarray:
+        """Bo'laklarni bitta audioga: balandlikni tenglab, orasiga qisqa jimlik va silliq o'tish qo'yadi.
+        ``parts``: (audio, balandlik_koeff) yoki jimlik soniyasi (float)."""
+        sr = self.sample_rate
+        fade = int(sr * 0.012)
+        out, target = [], 0.075  # o'rtacha RMS
+        for i, p in enumerate(parts):
+            if isinstance(p, (int, float)):
+                out.append(np.zeros(int(sr * p), dtype=np.float32))
+                continue
+            a, g = p
+            a = np.asarray(a, dtype=np.float32)
+            rms = float(np.sqrt(np.mean(a ** 2))) if a.size else 0.0
+            if rms > 1e-4:
+                a = a * min(target / rms, 4.0) * g
+            if a.size > 2 * fade:
+                ramp = np.linspace(0, 1, fade, dtype=np.float32)
+                a[:fade] *= ramp
+                a[-fade:] *= ramp[::-1]
+            if out and not isinstance(parts[i - 1], (int, float)):
+                out.append(np.zeros(int(sr * gap_s), dtype=np.float32))
+            out.append(np.clip(a, -1.0, 1.0))
+        return np.concatenate(out) if out else np.zeros(1, dtype=np.float32)
 
     # ---------------------------------------------------------------- styles
     def style_prompt(self, instruct: str, seed: int):

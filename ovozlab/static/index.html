@@ -87,7 +87,7 @@
             <span class="count" id="count">0 / 5 000 belgi</span>
             <div class="dropdown">
               <button class="btn" id="tagBtn"><svg class="icon sm"><use href="#i-sparkle"/></svg>Teg qo'shish</button>
-              <div class="menu" id="tagMenu" hidden></div>
+              <div class="menu tag-pop" id="tagMenu" hidden></div>
             </div>
             <button class="btn primary" id="genBtn"><span id="genLabel">Ovoz yaratish</span><span class="kbd">Ctrl ↵</span></button>
           </div>
@@ -121,12 +121,8 @@
             </div>
 
             <div class="field">
-              <div class="label-row"><span class="label">Kayfiyat</span></div>
-              <div class="moods" id="moodPick">
-                <button class="mood on" data-mood="neutral">Oddiy</button><button class="mood" data-mood="happy">Quvnoq</button>
-                <button class="mood" data-mood="sad">G'amgin</button><button class="mood" data-mood="serious">Jiddiy</button>
-                <button class="mood" data-mood="story">Hikoyachi</button>
-              </div>
+              <div class="label-row"><span class="label">Kayfiyat</span><span class="hint">tegsiz matn uchun</span></div>
+              <div class="moods" id="moodPick"></div>
               <div class="mood-note" id="moodNote"></div>
             </div>
 
